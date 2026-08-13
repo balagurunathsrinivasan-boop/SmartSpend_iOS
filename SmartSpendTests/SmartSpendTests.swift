@@ -27,5 +27,52 @@ final class SmartSpendTests: XCTestCase {
         XCTAssertTrue("balagurunath.work01@gmail.com".isEmailLike)
         XCTAssertFalse("not-an-email".isEmailLike)
     }
-}
 
+    func testRecurrenceRuleCalculatesNextDate() throws {
+        let calendar = Calendar(identifier: .gregorian)
+        let start = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 8, day: 13)))
+
+        XCTAssertEqual(
+            RecurrenceRule.weekly.nextDate(after: start, calendar: calendar),
+            calendar.date(from: DateComponents(year: 2026, month: 8, day: 20))
+        )
+        XCTAssertEqual(
+            RecurrenceRule.monthly.nextDate(after: start, calendar: calendar),
+            calendar.date(from: DateComponents(year: 2026, month: 9, day: 13))
+        )
+        XCTAssertNil(RecurrenceRule.none.nextDate(after: start, calendar: calendar))
+    }
+
+    @MainActor
+    func testBudgetAlertsTriggerWhenMonthlySpendCrossesThreshold() throws {
+        let viewModel = SmartSpendViewModel()
+        viewModel.categories = standardCategories
+        viewModel.budgets = [
+            Budget(id: "budget-food", categoryId: "food", name: "Food", period: "Monthly", amountMinor: 10_000, alertPercent: 80, active: true)
+        ]
+        viewModel.trackingMode = .individual
+        viewModel.entries = [
+            LedgerEntry(id: "1", familyId: nil, mode: .individual, type: .expense, amountMinor: 8_500, currency: "INR", date: try XCTUnwrap(Calendar.current.date(from: DateComponents(year: 2026, month: 8, day: 13))), categoryId: "food", merchant: "Lunch", notes: "", paymentMethod: .upi, paidByUserId: "user-1", updatedAtMs: 1, version: 1, tombstone: false, syncStatus: .localOnly)
+        ]
+
+        let alerts = viewModel.budgetAlerts(now: try XCTUnwrap(Calendar.current.date(from: DateComponents(year: 2026, month: 8, day: 20))))
+
+        XCTAssertEqual(alerts.count, 1)
+        XCTAssertEqual(alerts.first?.budgetName, "Food")
+        XCTAssertEqual(alerts.first?.percentUsed, 85)
+    }
+
+    @MainActor
+    func testTransactionFilterSearchesPaymentMethodAndMerchant() {
+        let viewModel = SmartSpendViewModel()
+        viewModel.trackingMode = .individual
+        viewModel.categories = standardCategories
+        viewModel.entries = [
+            LedgerEntry(id: "1", familyId: nil, mode: .individual, type: .expense, amountMinor: 1_000, currency: "INR", date: .now, categoryId: "food", merchant: "Cafe", notes: "", paymentMethod: .upi, paidByUserId: "user-1", updatedAtMs: 1, version: 1, tombstone: false, syncStatus: .localOnly),
+            LedgerEntry(id: "2", familyId: nil, mode: .individual, type: .income, amountMinor: 50_000, currency: "INR", date: .now, categoryId: "other", merchant: "Salary", notes: "", paymentMethod: .bankTransfer, paidByUserId: "user-1", updatedAtMs: 1, version: 1, tombstone: false, syncStatus: .localOnly)
+        ]
+
+        XCTAssertEqual(viewModel.filteredEntries(searchText: "upi").map(\.id), ["1"])
+        XCTAssertEqual(viewModel.filteredEntries(searchText: "salary", type: .income).map(\.id), ["2"])
+    }
+}

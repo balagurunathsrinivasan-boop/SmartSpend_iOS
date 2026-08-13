@@ -22,11 +22,25 @@ Select the `SmartSpend` scheme, choose an iPhone simulator, and press Run.
 - Offline local cache
 - Secure session storage in iOS Keychain
 - Add, edit, and delete expenses and income
+- Search and filter transactions by merchant, notes, category, and payment method
+- Payment method tracking for cash, UPI, cards, bank transfer, and wallet
+- Local recurring expense/income generation for weekly, monthly, and yearly entries
 - Balance edit and reset
 - Category add/delete with SF Symbol icons
 - Category budgets with alert percentage
+- Dashboard budget alerts when monthly spending crosses the configured threshold
 - Reports by person, week, bi-weekly period, month, category, and highest spend
 - Export reports as Excel-compatible CSV or PDF
+
+## Developer Branch Additions
+
+The `developer` branch adds the next production-focused layer:
+
+- Richer transaction metadata through payment method selection
+- Searchable, filterable transaction list
+- Recurring entry generation from the dashboard menu
+- Month-aware budget warning cards on the dashboard
+- Unit coverage for recurrence, budget alerts, and transaction filtering
 
 ## Supabase Config
 
@@ -49,4 +63,3 @@ xcodebuild -project SmartSpend.xcodeproj -scheme SmartSpend -configuration Debug
 ```
 
 Full live simulator launch should be done from Xcode.
-
