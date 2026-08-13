@@ -1,0 +1,5 @@
+PRODUCT_BUNDLE_IDENTIFIER = com.balagurunath.smartspend.ios
+DEVELOPMENT_TEAM =
+SUPABASE_URL = https:/$()/jvsntligohbhmitvryxp.supabase.co
+SUPABASE_ANON_KEY = sb_publishable_iq_jM0Ff0js_6bVsoiEVCA_ut8S5-O8
+
