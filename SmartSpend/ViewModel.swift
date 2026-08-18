@@ -47,6 +47,10 @@ final class SmartSpendViewModel: ObservableObject {
         return DashboardSummary(spendingMinor: spending, incomeMinor: income, budgetMinor: budget, balanceMinor: balance)
     }
 
+    var budgetAlerts: [BudgetAlert] {
+        budgetAlerts(now: .now)
+    }
+
     func load() async {
         let cache = store.load()
         user = cache.user
@@ -58,12 +62,53 @@ final class SmartSpendViewModel: ObservableObject {
         budgets = cache.budgets
         entries = cache.entries
         session = keychain.load()
+        _ = await generateDueRecurringEntries(showMessage: false)
         if let session {
             user = session.user
             await syncFamilyAccess()
             await syncFamilyExpenses()
         }
         persist()
+    }
+
+    func filteredEntries(searchText: String, type: EntryType? = nil, categoryId: String? = nil) -> [LedgerEntry] {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let categoryNames = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0.name.lowercased()) })
+        return visibleEntries.filter { entry in
+            let matchesType = type == nil || entry.type == type
+            let matchesCategory = categoryId == nil || entry.categoryId == categoryId
+            let matchesText = query.isEmpty
+                || entry.merchant.lowercased().contains(query)
+                || entry.notes.lowercased().contains(query)
+                || categoryNames[entry.categoryId, default: entry.categoryId].contains(query)
+                || (entry.paymentMethod?.title.lowercased().contains(query) ?? false)
+            return matchesType && matchesCategory && matchesText
+        }
+    }
+
+    func budgetAlerts(now: Date) -> [BudgetAlert] {
+        guard let month = Calendar.current.dateInterval(of: .month, for: now) else { return [] }
+        let monthlyExpenses = visibleEntries.filter {
+            $0.type == .expense && $0.date >= month.start && $0.date < month.end
+        }
+        return budgets
+            .filter { $0.active && $0.amountMinor > 0 }
+            .compactMap { budget -> BudgetAlert? in
+                let spent = monthlyExpenses
+                    .filter { budget.categoryId == nil || $0.categoryId == budget.categoryId }
+                    .reduce(0) { $0 + $1.amountMinor }
+                guard spent > 0 else { return nil }
+                let percent = Int((Double(spent) / Double(budget.amountMinor) * 100.0).rounded())
+                guard percent >= budget.alertPercent else { return nil }
+                return BudgetAlert(
+                    id: budget.id,
+                    budgetName: budget.name,
+                    spentMinor: spent,
+                    limitMinor: budget.amountMinor,
+                    alertPercent: budget.alertPercent
+                )
+            }
+            .sorted { $0.percentUsed > $1.percentUsed }
     }
 
     func requestOtp(email: String) async {
@@ -199,7 +244,7 @@ final class SmartSpendViewModel: ObservableObject {
         persist()
     }
 
-    func saveEntry(existingId: String? = nil, type: EntryType, amount: String, categoryId: String, merchant: String, notes: String, date: Date) async {
+    func saveEntry(existingId: String? = nil, type: EntryType, amount: String, categoryId: String, merchant: String, notes: String, date: Date, paymentMethod: PaymentMethod, recurrence: RecurrenceRule) async {
         do {
             let minor = try minorUnits(from: amount)
             guard let user else { throw SmartSpendError.validation("Sign in first.") }
@@ -219,6 +264,9 @@ final class SmartSpendViewModel: ObservableObject {
                 categoryId: categoryId,
                 merchant: merchant,
                 notes: notes,
+                paymentMethod: paymentMethod,
+                recurrence: recurrence == .none ? nil : recurrence,
+                recurringTemplateId: existing?.recurringTemplateId,
                 paidByUserId: existing?.paidByUserId ?? user.id,
                 updatedAtMs: Int64(Date().timeIntervalSince1970 * 1000),
                 version: (existing?.version ?? 0) + 1,
@@ -231,6 +279,60 @@ final class SmartSpendViewModel: ObservableObject {
         } catch {
             message = error.localizedDescription
         }
+    }
+
+    @discardableResult
+    func generateDueRecurringEntries(now: Date = .now, showMessage: Bool = true) async -> Int {
+        var generated: [LedgerEntry] = []
+        let templates = entries.filter { !$0.tombstone && ($0.recurrence ?? .none) != .none }
+        for template in templates {
+            guard let rule = template.recurrence, rule != .none else { continue }
+            let lastDate = entries
+                .filter { $0.id == template.id || $0.recurringTemplateId == template.id }
+                .map(\.date)
+                .max() ?? template.date
+            var nextDate = rule.nextDate(after: lastDate)
+            var guardCount = 0
+            while let dueDate = nextDate, dueDate <= now, guardCount < 36 {
+                generated.append(
+                    LedgerEntry(
+                        id: UUID().uuidString,
+                        familyId: template.familyId,
+                        mode: template.mode,
+                        type: template.type,
+                        amountMinor: template.amountMinor,
+                        currency: template.currency,
+                        date: dueDate,
+                        categoryId: template.categoryId,
+                        merchant: template.merchant,
+                        notes: template.notes,
+                        paymentMethod: template.paymentMethod,
+                        recurrence: nil,
+                        recurringTemplateId: template.id,
+                        paidByUserId: template.paidByUserId,
+                        updatedAtMs: Int64(Date().timeIntervalSince1970 * 1000),
+                        version: 1,
+                        tombstone: false,
+                        syncStatus: template.mode == .family && template.type == .expense ? .pending : .localOnly
+                    )
+                )
+                nextDate = rule.nextDate(after: dueDate)
+                guardCount += 1
+            }
+        }
+        guard !generated.isEmpty else {
+            if showMessage { message = "No recurring entries are due." }
+            return 0
+        }
+        entries.append(contentsOf: generated)
+        persist()
+        if generated.contains(where: { $0.mode == .family && $0.type == .expense }) {
+            await syncFamilyExpenses()
+        }
+        if showMessage {
+            message = "\(generated.count) recurring entr\(generated.count == 1 ? "y" : "ies") added."
+        }
+        return generated.count
     }
 
     func deleteEntry(_ entry: LedgerEntry) async {
@@ -407,7 +509,7 @@ extension SupabaseExpenseDTO {
             currency: entry.currency,
             expenseDate: SmartSpendDateOnly.string(from: entry.date),
             categoryId: entry.categoryId,
-            accountId: "cash",
+            accountId: entry.paymentMethod?.rawValue ?? PaymentMethod.cash.rawValue,
             merchant: entry.merchant,
             notes: entry.notes,
             updatedAtMs: entry.updatedAtMs,
@@ -431,6 +533,9 @@ extension LedgerEntry {
             categoryId: dto.categoryId,
             merchant: dto.merchant,
             notes: dto.notes,
+            paymentMethod: PaymentMethod(rawValue: dto.accountId),
+            recurrence: nil,
+            recurringTemplateId: nil,
             paidByUserId: dto.updatedBy,
             updatedAtMs: dto.updatedAtMs,
             version: dto.version,

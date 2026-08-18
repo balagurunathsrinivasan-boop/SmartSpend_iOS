@@ -26,6 +26,69 @@ enum EntryType: String, Codable, CaseIterable, Identifiable, Sendable {
     var id: String { rawValue }
 }
 
+enum PaymentMethod: String, Codable, CaseIterable, Identifiable, Sendable {
+    case cash = "cash"
+    case upi = "upi"
+    case debitCard = "debit_card"
+    case creditCard = "credit_card"
+    case bankTransfer = "bank_transfer"
+    case wallet = "wallet"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .cash: "Cash"
+        case .upi: "UPI"
+        case .debitCard: "Debit Card"
+        case .creditCard: "Credit Card"
+        case .bankTransfer: "Bank Transfer"
+        case .wallet: "Wallet"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .cash: "indianrupeesign.circle.fill"
+        case .upi: "qrcode"
+        case .debitCard, .creditCard: "creditcard.fill"
+        case .bankTransfer: "building.columns.fill"
+        case .wallet: "wallet.pass.fill"
+        }
+    }
+}
+
+enum RecurrenceRule: String, Codable, CaseIterable, Identifiable, Sendable {
+    case none = "NONE"
+    case weekly = "WEEKLY"
+    case monthly = "MONTHLY"
+    case yearly = "YEARLY"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .none: "Does not repeat"
+        case .weekly: "Weekly"
+        case .monthly: "Monthly"
+        case .yearly: "Yearly"
+        }
+    }
+
+    func nextDate(after date: Date, calendar: Calendar = .current) -> Date? {
+        switch self {
+        case .none:
+            nil
+        case .weekly:
+            calendar.date(byAdding: .weekOfYear, value: 1, to: date)
+        case .monthly:
+            calendar.date(byAdding: .month, value: 1, to: date)
+        case .yearly:
+            calendar.date(byAdding: .year, value: 1, to: date)
+        }
+    }
+}
+
 enum SyncStatus: String, Codable, Sendable {
     case localOnly = "LOCAL_ONLY"
     case pending = "PENDING"
@@ -92,6 +155,9 @@ struct LedgerEntry: Identifiable, Codable, Equatable, Sendable {
     var categoryId: String
     var merchant: String
     var notes: String
+    var paymentMethod: PaymentMethod? = nil
+    var recurrence: RecurrenceRule? = nil
+    var recurringTemplateId: String? = nil
     var paidByUserId: String
     var updatedAtMs: Int64
     var version: Int
@@ -122,6 +188,21 @@ struct DashboardSummary: Sendable {
     var incomeMinor: Int64
     var budgetMinor: Int64
     var balanceMinor: Int64
+}
+
+struct BudgetAlert: Identifiable, Equatable, Sendable {
+    var id: String
+    var budgetName: String
+    var spentMinor: Int64
+    var limitMinor: Int64
+    var alertPercent: Int
+
+    var percentUsed: Int {
+        guard limitMinor > 0 else { return 0 }
+        return Int((Double(spentMinor) / Double(limitMinor) * 100.0).rounded())
+    }
+
+    var overLimit: Bool { spentMinor > limitMinor }
 }
 
 struct ReportRow: Identifiable, Equatable, Sendable {

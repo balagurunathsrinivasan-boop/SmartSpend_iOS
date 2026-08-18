@@ -129,6 +129,29 @@ struct MainShellView: View {
     }
 }
 
+enum EntryListFilter: String, CaseIterable, Identifiable {
+    case all
+    case expenses
+    case income
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .all: "All"
+        case .expenses: "Expenses"
+        case .income: "Income"
+        }
+    }
+
+    var type: EntryType? {
+        switch self {
+        case .all: nil
+        case .expenses: .expense
+        case .income: .income
+        }
+    }
+}
+
 struct DashboardView: View {
     @EnvironmentObject private var viewModel: SmartSpendViewModel
 
@@ -152,6 +175,13 @@ struct DashboardView: View {
                         MetricTile(title: "Sync", value: viewModel.lastSyncText, icon: "arrow.triangle.2.circlepath", color: .teal)
                     }
 
+                    if !viewModel.budgetAlerts.isEmpty {
+                        SectionHeader("Budget alerts")
+                        ForEach(viewModel.budgetAlerts) { alert in
+                            BudgetAlertCard(alert: alert)
+                        }
+                    }
+
                     SectionHeader("Recent activity")
                     ForEach(viewModel.visibleEntries.prefix(5)) { entry in
                         EntryRow(entry: entry, categories: viewModel.categories)
@@ -161,10 +191,19 @@ struct DashboardView: View {
             }
             .navigationTitle("Dashboard")
             .toolbar {
-                Button {
-                    Task { await viewModel.syncFamilyExpenses() }
+                Menu {
+                    Button {
+                        Task { await viewModel.generateDueRecurringEntries() }
+                    } label: {
+                        Label("Add due recurring entries", systemImage: "calendar.badge.clock")
+                    }
+                    Button {
+                        Task { await viewModel.syncFamilyExpenses() }
+                    } label: {
+                        Label("Sync now", systemImage: "arrow.triangle.2.circlepath")
+                    }
                 } label: {
-                    Image(systemName: "arrow.triangle.2.circlepath")
+                    Image(systemName: "ellipsis.circle.fill")
                 }
             }
         }
@@ -175,11 +214,21 @@ struct EntriesView: View {
     @EnvironmentObject private var viewModel: SmartSpendViewModel
     @State private var showingForm = false
     @State private var editing: LedgerEntry?
+    @State private var searchText = ""
+    @State private var filter: EntryListFilter = .all
 
     var body: some View {
+        let entries = viewModel.filteredEntries(searchText: searchText, type: filter.type)
         NavigationStack {
             List {
-                ForEach(viewModel.visibleEntries) { entry in
+                Picker("Filter", selection: $filter) {
+                    ForEach(EntryListFilter.allCases) { item in
+                        Text(item.title).tag(item)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                ForEach(entries) { entry in
                     Button {
                         editing = entry
                         showingForm = true
@@ -190,11 +239,12 @@ struct EntriesView: View {
                 }
                 .onDelete { indexSet in
                     for index in indexSet {
-                        Task { await viewModel.deleteEntry(viewModel.visibleEntries[index]) }
+                        Task { await viewModel.deleteEntry(entries[index]) }
                     }
                 }
             }
             .navigationTitle("Transactions")
+            .searchable(text: $searchText, prompt: "Search merchant, notes, category, method")
             .toolbar {
                 Button {
                     editing = nil
@@ -220,6 +270,8 @@ struct EntryFormView: View {
     @State private var merchant: String
     @State private var notes: String
     @State private var date: Date
+    @State private var paymentMethod: PaymentMethod
+    @State private var recurrence: RecurrenceRule
 
     init(entry: LedgerEntry?) {
         self.entry = entry
@@ -229,6 +281,8 @@ struct EntryFormView: View {
         _merchant = State(initialValue: entry?.merchant ?? "")
         _notes = State(initialValue: entry?.notes ?? "")
         _date = State(initialValue: entry?.date ?? .now)
+        _paymentMethod = State(initialValue: entry?.paymentMethod ?? .cash)
+        _recurrence = State(initialValue: entry?.recurrence ?? .none)
     }
 
     var body: some View {
@@ -248,6 +302,16 @@ struct EntryFormView: View {
                 }
                 TextField(type == .income ? "Source" : "Merchant", text: $merchant)
                 TextField("Notes", text: $notes, axis: .vertical)
+                Picker("Payment method", selection: $paymentMethod) {
+                    ForEach(PaymentMethod.allCases) { method in
+                        Label(method.title, systemImage: method.icon).tag(method)
+                    }
+                }
+                Picker("Repeat", selection: $recurrence) {
+                    ForEach(RecurrenceRule.allCases) { rule in
+                        Text(rule.title).tag(rule)
+                    }
+                }
                 DatePicker("Date", selection: $date, displayedComponents: .date)
             }
             .navigationTitle(entry == nil ? "Add Entry" : "Edit Entry")
@@ -258,7 +322,7 @@ struct EntryFormView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
                         Task {
-                            await viewModel.saveEntry(existingId: entry?.id, type: type, amount: amount, categoryId: categoryId, merchant: merchant, notes: notes, date: date)
+                            await viewModel.saveEntry(existingId: entry?.id, type: type, amount: amount, categoryId: categoryId, merchant: merchant, notes: notes, date: date, paymentMethod: paymentMethod, recurrence: recurrence)
                             dismiss()
                         }
                     }
@@ -522,12 +586,37 @@ struct MetricTile: View {
     }
 }
 
+struct BudgetAlertCard: View {
+    let alert: BudgetAlert
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label(alert.budgetName, systemImage: alert.overLimit ? "exclamationmark.triangle.fill" : "bell.badge.fill")
+                    .font(.headline)
+                Spacer()
+                Text("\(alert.percentUsed)%")
+                    .font(.headline.monospacedDigit())
+            }
+            ProgressView(value: min(Double(alert.percentUsed), 100), total: 100)
+                .tint(alert.overLimit ? .red : .orange)
+            Text("\(alert.spentMinor.rupees) spent from \(alert.limitMinor.rupees) limit. Alert starts at \(alert.alertPercent)%.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .padding()
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+}
+
 struct EntryRow: View {
     let entry: LedgerEntry
     let categories: [Category]
 
     var body: some View {
         let category = categories.first { $0.id == entry.categoryId }
+        let method = entry.paymentMethod ?? .cash
+        let recurrenceText = entry.recurrence.map { " • \($0.title)" } ?? ""
         HStack(spacing: 12) {
             Image(systemName: category?.icon ?? "tag.fill")
                 .foregroundStyle(entry.type == .expense ? .red : .green)
@@ -536,7 +625,7 @@ struct EntryRow: View {
             VStack(alignment: .leading) {
                 Text(entry.merchant.isEmpty ? category?.name ?? "Transaction" : entry.merchant)
                     .fontWeight(.semibold)
-                Text("\(category?.name ?? entry.categoryId) • \(entry.date.formatted(date: .abbreviated, time: .omitted))")
+                Text("\(category?.name ?? entry.categoryId) • \(entry.date.formatted(date: .abbreviated, time: .omitted)) • \(method.title)\(recurrenceText)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
